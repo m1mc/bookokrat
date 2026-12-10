@@ -57,6 +57,7 @@ pub struct TerminalEnv {
     pub kitty_window: bool,
     pub kitty_pid: bool,
     pub tmux: bool,
+    pub herdr: bool,
     /// `WT_SESSION` is set: running inside Windows Terminal.
     pub windows_terminal: bool,
 }
@@ -87,6 +88,7 @@ impl TerminalEnv {
             kitty_window: env::var("KITTY_WINDOW_ID").is_ok(),
             kitty_pid: env::var("KITTY_PID").is_ok(),
             tmux: env::var("TMUX").is_ok(),
+            herdr: env::var("HERDR_ENV").is_ok(),
             windows_terminal: env::var("WT_SESSION").is_ok_and(|v| !v.is_empty()),
         }
     }
@@ -224,6 +226,12 @@ fn detect_kind(env: &TerminalEnv) -> TerminalKind {
         return TerminalKind::Tmux;
     }
 
+    if env.herdr {
+        if let Some(kind) = detect_herdr_outer_terminal() {
+            return kind;
+        }
+    }
+
     if env.term_program == "kitty" {
         return TerminalKind::Kitty;
     }
@@ -313,6 +321,40 @@ fn detect_tmux_outer_iterm_version() -> Option<(u32, u32)> {
     parse_version_major_minor_from_text(&descriptor)
 }
 
+fn detect_herdr_outer_terminal() -> Option<TerminalKind> {
+    if let Ok(lc_term) = env::var("LC_TERMINAL") {
+        let lc = lc_term.to_ascii_lowercase();
+        if lc.contains("iterm") {
+            return Some(TerminalKind::ITerm);
+        } else if lc.contains("ghostty") {
+            return Some(TerminalKind::Ghostty);
+        } else if lc.contains("kitty") {
+            return Some(TerminalKind::Kitty);
+        } else if lc.contains("wezterm") {
+            return Some(TerminalKind::WezTerm);
+        }
+    }
+
+    if env::var("ITERM_PROFILE").is_ok()
+        || env::var("ITERM_INJECT_SHELL_INTEGRATION").is_ok()
+        || env::var("TERMINFO_DIRS").is_ok_and(|v| v.contains("iTerm.app"))
+    {
+        return Some(TerminalKind::ITerm);
+    }
+
+    if env::var("GHOSTTY_RESOURCES_DIR").is_ok() {
+        return Some(TerminalKind::Ghostty);
+    }
+    if env::var("KITTY_PID").is_ok() || env::var("KITTY_WINDOW_ID").is_ok() {
+        return Some(TerminalKind::Kitty);
+    }
+    if env::var("WEZTERM_EXECUTABLE").is_ok() {
+        return Some(TerminalKind::WezTerm);
+    }
+
+    None
+}
+
 fn parse_version_major_minor_from_text(text: &str) -> Option<(u32, u32)> {
     for token in text.split_whitespace().rev() {
         let cleaned = token.trim_matches(|c: char| !c.is_ascii_digit() && c != '.');
@@ -337,6 +379,9 @@ fn picker_protocol_for_graphics(protocol: GraphicsProtocol) -> ProtocolType {
 }
 
 fn forced_protocol_for_kind(kind: &TerminalKind, env: &TerminalEnv) -> Option<GraphicsProtocol> {
+    if env.herdr {
+        return Some(GraphicsProtocol::Kitty);
+    }
     match kind {
         TerminalKind::Kitty | TerminalKind::Ghostty => Some(GraphicsProtocol::Kitty),
         TerminalKind::Konsole | TerminalKind::WezTerm | TerminalKind::Warp => {
@@ -377,7 +422,7 @@ fn supports_true_color_env(env: &TerminalEnv) -> bool {
 }
 
 fn supports_graphics_from_env(env: &TerminalEnv) -> bool {
-    if env.kitty_window || env.kitty_pid || env.iterm_session || env.wezterm_executable {
+    if env.herdr || env.kitty_window || env.kitty_pid || env.iterm_session || env.wezterm_executable {
         return true;
     }
 
@@ -394,6 +439,7 @@ fn supports_graphics_from_env(env: &TerminalEnv) -> bool {
         "rio",
         "bobcat",
         "warpterminal",
+        "herdr",
     ];
 
     for terminal in graphics_terminals {
@@ -406,6 +452,9 @@ fn supports_graphics_from_env(env: &TerminalEnv) -> bool {
 }
 
 fn guess_protocol_from_env(env: &TerminalEnv, kind: &TerminalKind) -> Option<GraphicsProtocol> {
+    if env.herdr {
+        return Some(GraphicsProtocol::Kitty);
+    }
     match kind {
         TerminalKind::Kitty | TerminalKind::Ghostty => Some(GraphicsProtocol::Kitty),
         TerminalKind::Konsole | TerminalKind::WezTerm | TerminalKind::Warp => {
@@ -522,9 +571,19 @@ pub fn choose_epub_protocol(picker: &Picker, caps: &TerminalCapabilities) -> Pro
         return overridden;
     }
 
+    if caps.env.herdr {
+        return ProtocolType::Kitty;
+    }
+
     match caps.kind {
         TerminalKind::Warp | TerminalKind::Konsole => ProtocolType::Iterm2,
-        TerminalKind::ITerm => ProtocolType::Sixel,
+        TerminalKind::ITerm => {
+            if iterm_supports_kitty(&caps.env) {
+                ProtocolType::Kitty
+            } else {
+                ProtocolType::Sixel
+            }
+        }
         TerminalKind::Kitty | TerminalKind::Ghostty => ProtocolType::Kitty,
         TerminalKind::WezTerm => ProtocolType::Iterm2,
         _ => {

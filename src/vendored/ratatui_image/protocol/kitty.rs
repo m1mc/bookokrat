@@ -178,8 +178,20 @@ impl StatefulKitty {
             let y_offset = row * tile_height;
             let actual_height = tile_height.min(img.height() - y_offset);
 
-            // Create a sub-image for this row
-            let row_image = img.crop_imm(0, y_offset, img.width(), actual_height);
+            // Create a sub-image for this row. Pad partial rows to full tile_height
+            // with transparency so the terminal doesn't stretch them vertically.
+            let row_image = if actual_height < tile_height {
+                let mut padded = image::RgbaImage::new(img.width(), tile_height);
+                image::imageops::overlay(
+                    &mut padded,
+                    &img.crop_imm(0, y_offset, img.width(), actual_height).to_rgba8(),
+                    0,
+                    0,
+                );
+                DynamicImage::ImageRgba8(padded)
+            } else {
+                img.crop_imm(0, y_offset, img.width(), actual_height)
+            };
 
             // Encode this row with a unique ID based on row number
             // Safe to use simple addition since we reserved MAX_TILES space

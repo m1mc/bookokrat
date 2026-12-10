@@ -387,6 +387,7 @@ dependencies = [
  "log",
  "lru 0.12.5",
  "markup5ever_rcdom",
+ "mathra",
  "md5",
  "mupdf",
  "notify",
@@ -2057,6 +2058,18 @@ dependencies = [
  "markup5ever",
  "tendril",
  "xml5ever",
+]
+
+[[package]]
+name = "mathra"
+version = "1.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "83e525bf4ec9e9084117391955d0bcb517202dd22f4a4ee53586734634385812"
+dependencies = [
+ "roxmltree 0.20.0",
+ "serde",
+ "serde_json",
+ "ttf-parser",
 ]
 
 [[package]]

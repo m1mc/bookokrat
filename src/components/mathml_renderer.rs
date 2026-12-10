@@ -56,6 +56,40 @@ static UNICODE_SUBSCRIPTS: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
         ('s', 'ₛ'),
         ('t', 'ₜ'),
         ('v', 'ᵥ'),
+        // Uppercase Latin letters mapped to Unicode Small Caps (preserving uppercase distinction)
+        ('A', 'ᴀ'),
+        ('B', 'ʙ'),
+        ('C', 'ᴄ'),
+        ('D', 'ᴅ'),
+        ('E', 'ᴇ'),
+        ('F', 'ꜰ'),
+        ('G', 'ɢ'),
+        ('H', 'ʜ'),
+        ('I', 'ɪ'),
+        ('J', 'ᴊ'),
+        ('K', 'ᴋ'),
+        ('L', 'ʟ'),
+        ('M', 'ᴍ'),
+        ('N', 'ɴ'),
+        ('O', 'ᴏ'),
+        ('P', 'ᴘ'),
+        ('Q', 'ꞯ'),
+        ('R', 'ʀ'),
+        ('S', 'ꜱ'),
+        ('T', 'ᴛ'),
+        ('U', 'ᴜ'),
+        ('V', 'ᴠ'),
+        ('W', 'ᴡ'),
+        ('X', 'x'),
+        ('Y', 'ʏ'),
+        ('Z', 'ᴢ'),
+        // Greek subscripts
+        ('β', 'ᵦ'),
+        ('γ', 'ᵧ'),
+        ('ρ', 'ᵨ'),
+        ('φ', 'ᵩ'),
+        ('ϕ', 'ᵩ'),
+        ('χ', 'ᵪ'),
         ('+', '₊'),
         ('-', '₋'),
         ('=', '₌'),
@@ -64,6 +98,7 @@ static UNICODE_SUBSCRIPTS: LazyLock<HashMap<char, char>> = LazyLock::new(|| {
         ('ə', 'ₔ'),
         (',', ','), // Comma stays as-is
         (' ', ' '), // Space stays as-is
+        (':', ':'), // Colon stays as-is
     ]
     .iter()
     .copied()
@@ -340,6 +375,30 @@ impl MathMLParser {
             "mrow" => {
                 // Horizontal group - exactly like Python
                 self.process_mrow_python_style(node)
+            }
+
+            "semantics" => {
+                // Semantics container: filter out annotation tags and render the primary presentation element
+                let children: Vec<_> = node
+                    .children()
+                    .filter(|n| n.is_element() && !matches!(n.tag_name().name(), "annotation" | "annotation-xml"))
+                    .collect();
+                if children.len() == 1 {
+                    self.process_element(&children[0])
+                } else if children.len() > 1 {
+                    let boxes: Result<Vec<_>, _> = children
+                        .iter()
+                        .map(|child| self.process_element(child))
+                        .collect();
+                    Ok(self.horizontal_concat(boxes?))
+                } else {
+                    Ok(MathBox::new(""))
+                }
+            }
+
+            "annotation" | "annotation-xml" => {
+                // Annotations hold LaTeX/alternative representations; ignore in visual rendering
+                Ok(MathBox::new(""))
             }
 
             "mi" => {

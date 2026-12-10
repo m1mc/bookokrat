@@ -108,10 +108,8 @@ impl Picker {
         let (is_tmux, tmux_proto) = detect_tmux_and_outer_protocol_from_env();
 
         static DEFAULT_PICKER: Picker = Picker {
-            // This is completely arbitrary. For halfblocks, it doesn't have to be precise
-            // since we're not rendering pixels. It should be roughly 1:2 ratio, and some
-            // reasonable size.
-            font_size: (10, 20),
+            // Default 9x20 matches modern terminal monospace font metrics (approx 1:2.2 ratio).
+            font_size: (9, 20),
             background_color: DEFAULT_BACKGROUND,
             protocol_type: ProtocolType::Halfblocks,
             is_tmux: false,
@@ -130,6 +128,7 @@ impl Picker {
                     .or(capability_proto)
                     .unwrap_or(ProtocolType::Halfblocks);
 
+                let font_size = font_size.or_else(env_cell_size);
                 if let Some(font_size) = font_size {
                     Ok(Self {
                         font_size,
@@ -142,12 +141,18 @@ impl Picker {
                 } else {
                     let mut p = DEFAULT_PICKER.clone();
                     p.is_tmux = is_tmux;
+                    if let Some(fs) = env_cell_size() {
+                        p.font_size = fs;
+                    }
                     Ok(p)
                 }
             }
             Err(Errors::NoCap | Errors::NoStdinResponse | Errors::NoFontSize) => {
                 let mut p = DEFAULT_PICKER.clone();
                 p.is_tmux = is_tmux;
+                if let Some(fs) = env_cell_size() {
+                    p.font_size = fs;
+                }
                 Ok(p)
             }
             Err(err) => Err(err),
@@ -382,8 +387,25 @@ fn enable_raw_mode() -> Result<impl FnOnce() -> Result<()>> {
     })
 }
 
+fn env_cell_size() -> Option<FontSize> {
+    if let Ok(s) = std::env::var("BOOKOKRAT_CELL_SIZE") {
+        let parts: Vec<&str> = s.split(|c| c == 'x' || c == ',' || c == ':').collect();
+        if parts.len() == 2 {
+            if let (Ok(w), Ok(h)) = (parts[0].trim().parse::<u16>(), parts[1].trim().parse::<u16>()) {
+                if w > 0 && h > 0 {
+                    return Some((w, h));
+                }
+            }
+        }
+    }
+    None
+}
+
 #[cfg(not(windows))]
 fn font_size_fallback() -> Option<FontSize> {
+    if let Some(fs) = env_cell_size() {
+        return Some(fs);
+    }
     use rustix::termios::{self, Winsize};
 
     let winsize = termios::tcgetwinsize(io::stdout()).ok()?;

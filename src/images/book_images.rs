@@ -142,7 +142,11 @@ impl BookImages {
                 self.svg_intrinsic_size(&svg_data, resources_dir.as_deref())
         {
             let target_height_in_pixels = target_height_cells as u32 * cell_height as u32;
-            let padding = Self::SVG_PADDING_PX;
+            let padding = if image_src.starts_with("data:image/svg+xml;bookokrat-math=true;") {
+                0
+            } else {
+                Self::svg_padding_for_size(max_width_in_pixels, target_height_in_pixels)
+            };
             let inner_height = target_height_in_pixels.saturating_sub(padding * 2);
             let inner_max_width = max_width_in_pixels.saturating_sub(padding * 2);
             if inner_height == 0 || inner_max_width == 0 {
@@ -150,22 +154,36 @@ impl BookImages {
                 return None;
             }
 
-            let scale =
-                (inner_height as f32 / height as f32).min(inner_max_width as f32 / width as f32);
-            let inner_width = ((width as f32 * scale) as u32).max(1);
-            let inner_height = ((height as f32 * scale) as u32).max(1);
-            let new_width = inner_width + padding * 2;
-            let new_height = inner_height + padding * 2;
-            let width_cells = (new_width as f32 / cell_width as f32).ceil() as u16;
-            let height_cells = (new_height as f32 / cell_height as f32).ceil() as u16;
+            let is_math_svg = image_src.starts_with("data:image/svg+xml;bookokrat-math=true;");
+            let (target_w, target_h, width_cells, final_height_cells) = if is_math_svg {
+                // Ensure natural 1:1 scale if it fits in max_width
+                let scale = 1.0f32.min(inner_max_width as f32 / width as f32);
+                let rendered_w = ((width as f32 * scale).round() as u32).max(1);
+                let rendered_h = ((height as f32 * scale).round() as u32).max(1);
+                let w_cells = (rendered_w as f32 / cell_width as f32).ceil() as u16;
+                let h_cells = (rendered_h as f32 / cell_height as f32).ceil() as u16;
+                // Pad canvas to exact terminal grid dimensions to prevent terminal stretching
+                let canvas_w = (w_cells as u32).saturating_mul(cell_width as u32).max(1);
+                let canvas_h = (h_cells as u32).saturating_mul(cell_height as u32).max(1);
+                (canvas_w, canvas_h, w_cells, h_cells)
+            } else {
+                let scale = (inner_height as f32 / height as f32).min(inner_max_width as f32 / width as f32);
+                let inner_width = ((width as f32 * scale).round() as u32).max(1);
+                let inner_height = ((height as f32 * scale).round() as u32).max(1);
+                let new_width = inner_width + padding * 2;
+                let new_height = inner_height + padding * 2;
+                let w_cells = (new_width as f32 / cell_width as f32).ceil() as u16;
+                let h_cells = (new_height as f32 / cell_height as f32).ceil() as u16;
+                (new_width, new_height, w_cells, h_cells.min(target_height_cells))
+            };
 
             if let Some(rendered) = self.render_svg_to_image(
                 image_src,
                 &svg_data,
                 resources_dir.as_deref(),
-                Some((new_width, new_height)),
+                Some((target_w, target_h)),
             ) {
-                return Some((rendered, width_cells, height_cells.min(target_height_cells)));
+                return Some((rendered, width_cells, final_height_cells));
             }
 
             warn!("Failed to render SVG image: {image_src}");
@@ -297,7 +315,11 @@ impl BookImages {
             return None;
         }
 
-        let padding = Self::svg_padding_for_size(width, height);
+        let padding = if image_src.starts_with("data:image/svg+xml;bookokrat-math=true;") {
+            0
+        } else {
+            Self::svg_padding_for_size(width, height)
+        };
         let inner_width = width.saturating_sub(padding * 2);
         let inner_height = height.saturating_sub(padding * 2);
         if inner_width == 0 || inner_height == 0 {
@@ -306,10 +328,20 @@ impl BookImages {
         }
 
         let mut pixmap = Pixmap::new(width, height)?;
-        let scale_x = inner_width as f32 / base_width as f32;
-        let scale_y = inner_height as f32 / base_height as f32;
+        let is_math_svg = image_src.starts_with("data:image/svg+xml;bookokrat-math=true;");
+        let (scale_x, scale_y, offset_x, offset_y) = if is_math_svg {
+            let scale = (inner_width as f32 / base_width as f32)
+                .min(inner_height as f32 / base_height as f32);
+            let off_x = (width as f32 - base_width as f32 * scale) / 2.0;
+            let off_y = (height as f32 - base_height as f32 * scale) / 2.0;
+            (scale, scale, off_x, off_y)
+        } else {
+            let sx = inner_width as f32 / base_width as f32;
+            let sy = inner_height as f32 / base_height as f32;
+            (sx, sy, padding as f32, padding as f32)
+        };
         let transform = resvg::tiny_skia::Transform::from_scale(scale_x, scale_y)
-            .post_translate(padding as f32, padding as f32);
+            .post_translate(offset_x, offset_y);
         let mut pixmap_mut = pixmap.as_mut();
         resvg::render(&tree, transform, &mut pixmap_mut);
 

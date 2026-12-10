@@ -2129,7 +2129,9 @@ impl crate::markdown_text_reader::MarkdownTextReader {
                     display_text.push_str(&indent_str);
                 }
 
-                let mut style = RatatuiStyle::default().fg(if is_focused {
+                let mut style = RatatuiStyle::default().fg(if language == Some("math") {
+                    palette.base_05
+                } else if is_focused {
                     palette.base_0b
                 } else {
                     palette.base_03
@@ -4652,7 +4654,12 @@ impl crate::markdown_text_reader::MarkdownTextReader {
                 } else {
                     crate::images::image_placeholder::LoadingStatus::Loading
                 };
-                (IMAGE_HEIGHT_WIDE, status)
+                let default_h = if url.starts_with("data:image/svg+xml;bookokrat-math=true;") {
+                    2
+                } else {
+                    IMAGE_HEIGHT_WIDE
+                };
+                (default_h, status)
             };
 
         // Update or insert the embedded image info

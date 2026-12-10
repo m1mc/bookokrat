@@ -70,6 +70,7 @@ image = { version = "0.25", default-features = false, features = ["png", "jpeg",
 fast_image_resize = "3.0"
 imagesize = "0.13"
 resvg = { version = "0.45.1", optional = true }
+mathra = { version = "1.2.0", optional = true }
 open = "5.3"
 roxmltree = "0.18"
 html5ever = "0.27"
@@ -132,7 +133,7 @@ test-utils = []
 serde = []
 pdf = ["mupdf", "flume", "wide", "lru", "rayon", "base64", "rdjvu", "notify"]
 profile = ["dep:pprof"]
-svg = ["resvg"]
+svg = ["resvg", "mathra"]
 image-bmp = ["image/bmp"]
 image-tiff = ["image/tiff"]
 image-webp = ["image/webp"]

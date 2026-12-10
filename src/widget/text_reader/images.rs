@@ -101,7 +101,18 @@ impl crate::markdown_text_reader::MarkdownTextReader {
                 match book_images.get_image_size_with_context(&url, chapter_path) {
                     Some((w, h)) => {
                         let (height_cells, target_width_cells) =
-                            self.image_target_size_in_cells(w, h);
+                            if url.starts_with("data:image/svg+xml;bookokrat-math=true;") {
+                                let (cell_width, cell_height) = self
+                                    .image_picker
+                                    .as_ref()
+                                    .map(|picker| picker.font_size())
+                                    .unwrap_or((1, 2));
+                                let h_cells = (h as f32 / cell_height.max(1) as f32).ceil().max(1.0) as u16;
+                                let w_cells = (w as f32 / cell_width.max(1) as f32).ceil().max(1.0) as u16;
+                                (h_cells, w_cells)
+                            } else {
+                                self.image_target_size_in_cells(w, h)
+                            };
                         self.embedded_images.borrow_mut().insert(
                             url.clone(),
                             EmbeddedImage {
@@ -244,15 +255,22 @@ impl crate::markdown_text_reader::MarkdownTextReader {
             }
             had_loading_images |= matches!(image.state, ImageLoadState::Loading);
 
-            let (height_cells, target_width_cells) = EmbeddedImage::size_in_viewport(
-                image.width,
-                image.height,
-                viewport_width,
-                viewport_height,
-                cell_width,
-                cell_height,
-                adaptive,
-            );
+            let (height_cells, target_width_cells) = if image.src.starts_with("data:image/svg+xml;bookokrat-math=true;") {
+                let h_cells = (image.height as f32 / cell_height.max(1) as f32).ceil().max(1.0) as u16;
+                let max_w_cells = EmbeddedImage::max_image_width_cells(viewport_width);
+                let w_cells = (image.width as f32 / cell_width.max(1) as f32).ceil().max(1.0) as u16;
+                (h_cells, w_cells.min(max_w_cells))
+            } else {
+                EmbeddedImage::size_in_viewport(
+                    image.width,
+                    image.height,
+                    viewport_width,
+                    viewport_height,
+                    cell_width,
+                    cell_height,
+                    adaptive,
+                )
+            };
             if image.height_cells != height_cells || image.target_width_cells != target_width_cells
             {
                 image.height_cells = height_cells;

@@ -205,6 +205,10 @@ impl ContentResult {
 enum MathContent {
     Inline(String),
     Block(String),
+    BlockSvg {
+        data_uri: String,
+        raw_latex: Option<String>,
+    },
     Error(String),
 }
 
@@ -335,12 +339,20 @@ impl HtmlToMarkdownConverter {
 
                 // Flush any remaining text
                 if !current_text.is_empty() {
-                    blocks.push(Node::new(
-                        Block::Paragraph {
-                            content: current_text,
-                        },
-                        0..0,
-                    ));
+                    let has_content = current_text.iter().any(|item| match item {
+                        TextOrInline::Text(node) => !node.content.trim().is_empty(),
+                        TextOrInline::Inline(_) => true,
+                    });
+                    if has_content {
+                        if !current_text.is_empty() {
+                            blocks.push(Node::new(
+                                Block::Paragraph {
+                                    content: current_text,
+                                },
+                                0..0,
+                            ));
+                        }
+                    }
                 }
 
                 ContentResult::Blocks(blocks)
@@ -353,11 +365,34 @@ impl HtmlToMarkdownConverter {
         node: &Rc<markup5ever_rcdom::Node>,
         mode: &ContentCollectionMode,
     ) -> MathContent {
+        let is_block = self.is_block_math(node);
+        if matches!(mode, ContentCollectionMode::StructuredBlocks) && is_block {
+            #[cfg(feature = "svg")]
+            if let Some(svg_data_uri) = self.math_to_svg_data_uri(node) {
+                return MathContent::BlockSvg {
+                    data_uri: svg_data_uri,
+                    raw_latex: self.extract_latex_from_math_node(node),
+                };
+            }
+        }
+
         let math_html = self.serialize_node_to_html(node);
         match mathml_to_ascii(&math_html, true) {
             Ok(ascii_math) => match mode {
-                ContentCollectionMode::StructuredBlocks if ascii_math.contains('\n') => {
-                    MathContent::Block(ascii_math)
+                ContentCollectionMode::StructuredBlocks => {
+                    let needs_block = is_block || ascii_math.contains('\n');
+                    if needs_block {
+                        #[cfg(feature = "svg")]
+                        if !is_block && let Some(svg_data_uri) = self.math_to_svg_data_uri(node) {
+                            return MathContent::BlockSvg {
+                                data_uri: svg_data_uri,
+                                raw_latex: self.extract_latex_from_math_node(node),
+                            };
+                        }
+                        MathContent::Block(ascii_math)
+                    } else {
+                        MathContent::Inline(ascii_math)
+                    }
                 }
                 _ => MathContent::Inline(ascii_math),
             },
@@ -790,12 +825,48 @@ impl HtmlToMarkdownConverter {
         document: &mut Document,
     ) {
         let mathml_html = self.serialize_node_to_html(node);
-
         let id = self.get_attr_value(attrs, "id");
+        let is_block = self.get_attr_value(attrs, "display").as_deref() == Some("block");
+
+        #[cfg(feature = "svg")]
+        if is_block {
+            if let Some(svg_data_uri) = self.math_to_svg_data_uri(node) {
+                let alt = self
+                    .extract_latex_from_math_node(node)
+                    .unwrap_or_else(|| "formula".to_string());
+                let img = Inline::Image {
+                    alt_text: alt,
+                    url: svg_data_uri,
+                    title: None,
+                };
+                let paragraph_block = Block::Paragraph {
+                    content: Text::from(vec![TextOrInline::Inline(img)]),
+                };
+                document.blocks.push(Node::new_with_id(paragraph_block, 0..0, id));
+                return;
+            }
+        }
 
         let content = match mathml_to_ascii(&mathml_html, true) {
             Ok(ascii_math) => {
-                if ascii_math.contains('\n') {
+                if ascii_math.contains('\n') || is_block {
+                    #[cfg(feature = "svg")]
+                    if !is_block && let Some(svg_data_uri) = self.math_to_svg_data_uri(node) {
+                        let alt = self
+                            .extract_latex_from_math_node(node)
+                            .unwrap_or_else(|| "formula".to_string());
+                        let img = Inline::Image {
+                            alt_text: alt,
+                            url: svg_data_uri,
+                            title: None,
+                        };
+                        let paragraph_block = Block::Paragraph {
+                            content: Text::from(vec![TextOrInline::Inline(img)]),
+                        };
+                        document.blocks.push(Node::new_with_id(paragraph_block, 0..0, id));
+                        return;
+                    }
+
                     let code_block = Block::CodeBlock {
                         language: Some("math".to_string()),
                         content: ascii_math,
@@ -1737,10 +1808,54 @@ impl HtmlToMarkdownConverter {
                             }
                         }
                         "math" => {
+                            let is_block = self.is_block_math(child);
+                            #[cfg(feature = "svg")]
+                            if is_block {
+                                if let Some(svg_data_uri) = self.math_to_svg_data_uri(child) {
+                                    self.flush_text_as_paragraph(
+                                        &mut current_text,
+                                        &mut content,
+                                    );
+                                    let alt = self
+                                        .extract_latex_from_math_node(child)
+                                        .unwrap_or_else(|| "formula".to_string());
+                                    let img = Inline::Image {
+                                        alt_text: alt,
+                                        url: svg_data_uri,
+                                        title: None,
+                                    };
+                                    let paragraph_block = Block::Paragraph {
+                                        content: Text::from(vec![TextOrInline::Inline(img)]),
+                                    };
+                                    content.push(Node::new(paragraph_block, 0..0));
+                                    continue;
+                                }
+                            }
                             let mathml_html = self.serialize_node_to_html(child);
                             match mathml_to_ascii(&mathml_html, true) {
                                 Ok(ascii_math) => {
-                                    if ascii_math.contains('\n') {
+                                    if ascii_math.contains('\n') || is_block {
+                                        #[cfg(feature = "svg")]
+                                        if let Some(svg_data_uri) = self.math_to_svg_data_uri(child) {
+                                            self.flush_text_as_paragraph(
+                                                &mut current_text,
+                                                &mut content,
+                                            );
+                                            let alt = self
+                                                .extract_latex_from_math_node(child)
+                                                .unwrap_or_else(|| "formula".to_string());
+                                            let img = Inline::Image {
+                                                alt_text: alt,
+                                                url: svg_data_uri,
+                                                title: None,
+                                            };
+                                            let paragraph_block = Block::Paragraph {
+                                                content: Text::from(vec![TextOrInline::Inline(img)]),
+                                            };
+                                            content.push(Node::new(paragraph_block, 0..0));
+                                            continue;
+                                        }
+
                                         self.flush_text_as_paragraph(
                                             &mut current_text,
                                             &mut content,
@@ -1809,6 +1924,7 @@ impl HtmlToMarkdownConverter {
             });
 
             if has_content {
+
                 let paragraph = Block::Paragraph {
                     content: current_text.clone(),
                 };
@@ -2311,6 +2427,10 @@ impl HtmlToMarkdownConverter {
                     MathContent::Inline(math_text) | MathContent::Block(math_text) => {
                         text.push_text(TextNode::new(math_text, None));
                     }
+                    MathContent::BlockSvg { raw_latex, .. } => {
+                        let content = raw_latex.unwrap_or_else(|| "formula".to_string());
+                        text.push_text(TextNode::new(content, None));
+                    }
                     MathContent::Error(error_text) => {
                         text.push_text(TextNode::new(error_text, None));
                     }
@@ -2411,16 +2531,51 @@ impl HtmlToMarkdownConverter {
             "math" => {
                 let mode = ContentCollectionMode::StructuredBlocks;
                 match self.handle_math_element(node, &mode) {
-                    MathContent::Block(math_text) => {
-                        if !current_text.is_empty() {
-                            blocks.push(Node::new(
-                                Block::Paragraph {
-                                    content: current_text.clone(),
-                                },
-                                0..0,
-                            ));
-                            *current_text = Text::default();
+                    MathContent::BlockSvg { data_uri, raw_latex } => {
+                        let has_content = current_text.clone().into_iter().any(|item| match item {
+                            TextOrInline::Text(node) => !node.content.trim().is_empty(),
+                            TextOrInline::Inline(_) => true,
+                        });
+                        if has_content {
+                            if !current_text.is_empty() {
+                                blocks.push(Node::new(
+                                    Block::Paragraph {
+                                        content: current_text.clone(),
+                                    },
+                                    0..0,
+                                ));
+                            }
                         }
+                        *current_text = Text::default();
+                        let alt = raw_latex.unwrap_or_else(|| "formula".to_string());
+                        let img = Inline::Image {
+                            alt_text: alt,
+                            url: data_uri,
+                            title: None,
+                        };
+                        blocks.push(Node::new(
+                            Block::Paragraph {
+                                content: Text::from(vec![TextOrInline::Inline(img)]),
+                            },
+                            0..0,
+                        ));
+                    }
+                    MathContent::Block(math_text) => {
+                        let has_content = current_text.clone().into_iter().any(|item| match item {
+                            TextOrInline::Text(node) => !node.content.trim().is_empty(),
+                            TextOrInline::Inline(_) => true,
+                        });
+                        if has_content {
+                            if !current_text.is_empty() {
+                                blocks.push(Node::new(
+                                    Block::Paragraph {
+                                        content: current_text.clone(),
+                                    },
+                                    0..0,
+                                ));
+                            }
+                        }
+                        *current_text = Text::default();
                         blocks.push(Node::new(
                             Block::CodeBlock {
                                 language: Some("math".to_string()),
@@ -2904,7 +3059,120 @@ impl HtmlToMarkdownConverter {
         Some(format!("data:image/svg+xml;base64,{encoded}"))
     }
 
+    fn is_block_math(&self, node: &Rc<markup5ever_rcdom::Node>) -> bool {
+        if let NodeData::Element { ref attrs, .. } = node.data {
+            self.get_attr_value(attrs, "display").as_deref() == Some("block")
+        } else {
+            false
+        }
+    }
+
+    fn extract_latex_from_math_node(&self, node: &Rc<markup5ever_rcdom::Node>) -> Option<String> {
+        // 1. Look for <annotation encoding="application/x-tex">
+        fn find_annotation_tex(node: &Rc<markup5ever_rcdom::Node>) -> Option<String> {
+            if let NodeData::Element { ref name, ref attrs, .. } = node.data {
+                if name.local.as_ref() == "annotation" {
+                    let attrs_borrow = attrs.borrow();
+                    let encoding = attrs_borrow.iter().find(|a| a.name.local.as_ref() == "encoding");
+                    if let Some(enc) = encoding {
+                        if enc.value.contains("tex") {
+                            let mut text = String::new();
+                            for child in node.children.borrow().iter() {
+                                if let NodeData::Text { ref contents } = child.data {
+                                    text.push_str(&contents.borrow());
+                                }
+                            }
+                            if !text.trim().is_empty() {
+                                return Some(text.trim().to_string());
+                            }
+                        }
+                    }
+                }
+            }
+            for child in node.children.borrow().iter() {
+                if let Some(res) = find_annotation_tex(child) {
+                    return Some(res);
+                }
+            }
+            None
+        }
+
+        if let Some(tex) = find_annotation_tex(node) {
+            return Some(tex);
+        }
+
+        // 2. Look for alttext attribute on <math>
+        if let NodeData::Element { ref attrs, .. } = node.data {
+            let attrs_borrow = attrs.borrow();
+            if let Some(alt) = attrs_borrow.iter().find(|a| a.name.local.as_ref() == "alttext") {
+                if !alt.value.trim().is_empty() {
+                    return Some(alt.value.trim().to_string());
+                }
+            }
+        }
+
+        None
+    }
+
+    #[cfg(feature = "svg")]
+    fn math_to_svg_data_uri(&self, node: &Rc<markup5ever_rcdom::Node>) -> Option<String> {
+        let latex = self.extract_latex_from_math_node(node);
+        let mut options = mathra::Options::default();
+        options.display = true;
+
+        let output = if let Some(ref tex) = latex {
+            options.input = mathra::Input::Latex;
+            mathra::convert(tex, &options).or_else(|_| {
+                let math_html = self.serialize_node_to_html(node);
+                options.input = mathra::Input::MathMl;
+                mathra::convert(&math_html, &options)
+            }).ok()
+        } else {
+            let math_html = self.serialize_node_to_html(node);
+            options.input = mathra::Input::MathMl;
+            mathra::convert(&math_html, &options).ok()
+        }?;
+
+        let svg_str = output.svg;
+        if svg_str.trim().is_empty() {
+            return None;
+        }
+
+        let svg_colored = svg_str
+            .replace("<svg ", "<svg font-size=\"31px\" ")
+            .replace("fill=\"currentColor\"", "fill=\"#e6edf3\"")
+            .replace("fill='currentColor'", "fill='#e6edf3'")
+            .replace("stroke=\"currentColor\"", "stroke=\"#e6edf3\"")
+            .replace("stroke='currentColor'", "stroke='#e6edf3'")
+            .replace("color:#111", "color:#e6edf3");
+        let encoded = base64_simd::STANDARD.encode_to_string(svg_colored.as_bytes());
+        Some(format!("data:image/svg+xml;bookokrat-math=true;base64,{encoded}"))
+    }
+
     fn serialize_node_to_html(&self, node: &Rc<markup5ever_rcdom::Node>) -> String {
+        fn escape_xml_attr(s: &str, out: &mut String) {
+            for c in s.chars() {
+                match c {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    '"' => out.push_str("&quot;"),
+                    _ => out.push(c),
+                }
+            }
+        }
+
+        fn escape_xml_text(s: &str, out: &mut String) {
+            for c in s.chars() {
+                match c {
+                    '&' => out.push_str("&amp;"),
+                    '<' => out.push_str("&lt;"),
+                    '>' => out.push_str("&gt;"),
+                    _ => out.push(c),
+                }
+            }
+        }
+
         fn serialize_node_recursive(node: &Rc<markup5ever_rcdom::Node>, html: &mut String) {
             match node.data {
                 NodeData::Element {
@@ -2919,7 +3187,7 @@ impl HtmlToMarkdownConverter {
                         html.push(' ');
                         html.push_str(&attr.name.local);
                         html.push_str("=\"");
-                        html.push_str(&attr.value);
+                        escape_xml_attr(&attr.value, html);
                         html.push('"');
                     }
                     html.push('>');
@@ -2933,7 +3201,7 @@ impl HtmlToMarkdownConverter {
                     html.push('>');
                 }
                 NodeData::Text { ref contents } => {
-                    html.push_str(&contents.borrow());
+                    escape_xml_text(&contents.borrow(), html);
                 }
                 _ => {
                     for child in node.children.borrow().iter() {
